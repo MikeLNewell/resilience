@@ -211,21 +211,48 @@ function monthlyPlan() {
     ...item, phase: 'Additional supplies',
     remaining: Math.max(0, Math.ceil(need(item)) - Math.max(0, coreTarget(item.id) - owned(item)))
   })).sort((a, b) => a.priority - b.priority || a.price - b.price);
-  const remaining = [...basics, ...extra];
   let balance = 0;
   return Array.from({length: settings.months}, (_, index) => {
     balance += Math.round(settings.monthlyBudget * 100);
+    const monthsLeft = Math.max(1, settings.months - index);
     const lines = [];
-    for (const item of remaining) {
-      const price = Math.round(item.price * 100);
-      const quantity = price > 0 ? Math.min(item.remaining, Math.floor(balance / price)) : item.remaining;
-      if (!item.remaining) continue;
-      if (!quantity) break;
-      lines.push({...item, quantity, cost: quantity * price / 100});
+    const allocated = new Map();
+    // Water is deliberately spread over the plan instead of monopolising a month.
+    // The cap applies across both the essential and additional-water phases.
+    const waterOutstanding = basics.filter(x=>x.id===0).reduce((n,x)=>n+x.remaining,0)
+      + extra.filter(x=>x.id===0).reduce((n,x)=>n+x.remaining,0);
+    const waterCap = Math.min(24, Math.max(1, Math.ceil(waterOutstanding / monthsLeft)));
+    const add = (item, quantity, price) => {
+      const previous = allocated.get(item.id);
+      if (previous) {
+        previous.quantity += quantity;
+        previous.cost = Math.round((previous.cost + quantity * price / 100) * 100) / 100;
+      } else {
+        const line = {...item, quantity, cost: quantity * price / 100};
+        lines.push(line);
+        allocated.set(item.id, line);
+      }
       item.remaining -= quantity;
       balance -= quantity * price;
-      if (item.remaining) break;
-    }
+    };
+    const buy = (items, essential) => {
+      // Rotate the starting item so a single expensive essential cannot starve
+      // the same lower-ranked purchases in every successive month.
+      const ordered = items.slice(index % items.length).concat(items.slice(0, index % items.length));
+      for (const item of ordered) {
+        if (item.remaining <= 0) continue;
+        const price = Math.round(item.price * 100);
+        const affordable = price > 0 ? Math.floor(balance / price) : item.remaining;
+        if (affordable < 1) continue; // Skip an unaffordable item, not the rest of the list.
+        const perMonth = item.id === 0 ? waterCap - (allocated.get(0)?.quantity || 0)
+          : essential ? Math.max(1, Math.ceil(item.remaining / Math.min(3, monthsLeft)))
+          : Math.max(1, Math.ceil(item.remaining / monthsLeft));
+        const quantity = Math.min(item.remaining, affordable, perMonth);
+        if (quantity > 0) add(item, quantity, price);
+      }
+    };
+    buy(basics, true);
+    buy(extra, false);
     return {month: index + 1, lines, balance: balance / 100};
   });
 }
